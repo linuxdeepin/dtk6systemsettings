@@ -7,6 +7,9 @@
 #include "daccountsmanager_p.h"
 #include "daccountsuser.h"
 
+#include <QDBusConnection>
+#include <QDBusConnectionInterface>
+#include <QDBusError>
 #include <QDebug>
 
 #include <grp.h>
@@ -44,19 +47,30 @@ DAccountsManager::DAccountsManager(QObject *parent)
 }
 
 DAccountsManager::~DAccountsManager() { }
-
 DExpected<QList<quint64>> DAccountsManager::userList() const
 {
     Q_D(const DAccountsManager);
+    if (!QDBusConnection::systemBus().interface()->isServiceRegistered(
+            QStringLiteral("org.freedesktop.Accounts"))) {
+        return DUnexpected{ DCORE_NAMESPACE::emplace_tag::USE_EMPLACE,
+                            static_cast<int>(QDBusError::ServiceUnknown),
+                            QStringLiteral("org.freedesktop.Accounts service not available") };
+    }
     QList<quint64> list;
     auto reply = d->m_dAccountsInter->listCachedUsers();
     reply.waitForFinished();
-    if (!reply.isValid()) {
+    if (reply.isError() || !reply.isValid()) {
         return DUnexpected{ DCORE_NAMESPACE::emplace_tag::USE_EMPLACE,
                             reply.error().type(),
                             reply.error().message() };
     }
-    for (const auto &user : reply.value()) {
+    // reply.value() is QList<QDBusObjectPath>; guard against demarshall failure
+    // where QVariant contains QDBusArgument instead of direct list (Qt DBus
+    // may deliver argument as QDBusArgument on some transports).
+    const auto value = reply.value();
+    for (const auto &user : value) {
+        if (user.path().isEmpty())
+            continue;
         list.append(d->getUIDFromObjectPath(user.path()));
     }
     return list;
